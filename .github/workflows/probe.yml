@@ -43,13 +43,15 @@ jobs:
           Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall, HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall -ErrorAction SilentlyContinue |
             ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -match 'gptme' } | Select-Object DisplayName, DisplayVersion, InstallLocation, Publisher
       - name: 3. Exe icon at 16/32/48 px
+        continue-on-error: true
         run: |
           Add-Type -AssemblyName System.Drawing
           foreach ($s in 16, 32, 48) {
             $ico = [System.Drawing.Icon]::ExtractIcon($env:APP_EXE, 0, $s)
-            if ($ico) { $ico.ToBitmap().Save("out\icon-$s.png"); "icon $s -> $($ico.Width)x$($ico.Height)" } else { "icon $s: none" }
+            if ($ico) { $ico.ToBitmap().Save("out\icon-$s.png"); "icon $s -> $($ico.Width)x$($ico.Height)" } else { "icon ${s}: none" }
           }
       - name: 4. Launch app; local server reachable without retry; screenshots
+        continue-on-error: true
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           function Shot($name) {
@@ -75,9 +77,10 @@ jobs:
           "--- window titles"
           Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object Name, MainWindowTitle
       - name: 5. gptme:// protocol handler registration
+        continue-on-error: true
         run: |
           foreach ($k in 'HKCU:\Software\Classes\gptme', 'HKLM:\Software\Classes\gptme') {
-            if (Test-Path $k) { "$k"; Get-ItemProperty $k | Format-List; Get-ItemProperty "$k\shell\open\command" -ErrorAction SilentlyContinue | Format-List } else { "$k: missing" }
+            if (Test-Path $k) { "$k"; Get-ItemProperty $k | Format-List; Get-ItemProperty "$k\shell\open\command" -ErrorAction SilentlyContinue | Format-List } else { "${k}: missing" }
           }
       - name: 6. Server and app logs
         if: always()
