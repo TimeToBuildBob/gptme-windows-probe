@@ -1,0 +1,92 @@
+name: gptme-windows-first-run
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: gptme release tag
+        default: v0.39.0
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      TAG: ${{ inputs.tag || 'v0.39.0' }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Download installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = $env:TAG.TrimStart('v')
+          gh release download $env:TAG --repo gptme/gptme -p "gptme_${v}_x64-setup.exe"
+          Get-ChildItem *.exe | Select-Object Name, Length
+          New-Item -ItemType Directory out | Out-Null
+      - name: 1. Authenticode signature of setup.exe
+        run: |
+          Get-AuthenticodeSignature (Get-ChildItem *-setup.exe).FullName | Format-List Status, StatusMessage, SignerCertificate
+      - name: 2. Silent install, names on disk and in the Start menu
+        run: |
+          $p = Start-Process (Get-ChildItem *-setup.exe).FullName -ArgumentList '/S' -PassThru -Wait
+          "installer_exit=$($p.ExitCode)"
+          $exe = Get-ChildItem "$env:LOCALAPPDATA","$env:ProgramFiles" -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^gptme' -and $_.Name -notmatch 'server|uninstall|setup' } | Select-Object -First 1
+          "app_exe=$($exe.FullName)"
+          "APP_EXE=$($exe.FullName)" | Out-File -Append $env:GITHUB_ENV
+          "--- install dir"; Get-ChildItem $exe.DirectoryName -Recurse | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+          "--- start menu shortcuts"
+          Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu","$env:ProgramData\Microsoft\Windows\Start Menu" -Recurse -Filter *.lnk -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match 'gptme' } | Select-Object FullName
+          "--- uninstall registry DisplayName"
+          Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall, HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall -ErrorAction SilentlyContinue |
+            ForEach-Object { Get-ItemProperty $_.PSPath } | Where-Object { $_.DisplayName -match 'gptme' } | Select-Object DisplayName, DisplayVersion, InstallLocation, Publisher
+      - name: 3. Exe icon at 16/32/48 px
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          foreach ($s in 16, 32, 48) {
+            $ico = [System.Drawing.Icon]::ExtractIcon($env:APP_EXE, 0, $s)
+            if ($ico) { $ico.ToBitmap().Save("out\icon-$s.png"); "icon $s -> $($ico.Width)x$($ico.Height)" } else { "icon $s: none" }
+          }
+      - name: 4. Launch app; local server reachable without retry; screenshots
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $bmp.Save("out\$name.png"); "screenshot $name"
+          }
+          $start = Get-Date
+          $app = Start-Process $env:APP_EXE -PassThru
+          $ok = $false
+          foreach ($i in 1..120) {
+            Start-Sleep 1
+            try { Invoke-WebRequest http://127.0.0.1:5700/api/v2/models -TimeoutSec 2 -UseBasicParsing | Out-Null; $ok = $true; break }
+            catch { if ($_.Exception.Response) { $ok = $true; break } }
+          }
+          "local_server_up=$ok after $([int]((Get-Date) - $start).TotalSeconds)s"
+          Shot 'first-run-t1'
+          Start-Sleep 20
+          Shot 'first-run-t2'
+          "app_running=$(-not $app.HasExited)"
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'gptme|WebView2' } | Select-Object Name, ProcessId, CommandLine | Format-List | Out-String -Width 400
+          "--- window titles"
+          Get-Process | Where-Object { $_.MainWindowTitle } | Select-Object Name, MainWindowTitle
+      - name: 5. gptme:// protocol handler registration
+        run: |
+          foreach ($k in 'HKCU:\Software\Classes\gptme', 'HKLM:\Software\Classes\gptme') {
+            if (Test-Path $k) { "$k"; Get-ItemProperty $k | Format-List; Get-ItemProperty "$k\shell\open\command" -ErrorAction SilentlyContinue | Format-List } else { "$k: missing" }
+          }
+      - name: 6. Server and app logs
+        if: always()
+        run: |
+          Get-ChildItem "$env:LOCALAPPDATA","$env:APPDATA" -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'gptme' -and $_.Extension -in '.log','.txt' } | ForEach-Object {
+              "--- $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gptme-windows-first-run
+          path: out/
