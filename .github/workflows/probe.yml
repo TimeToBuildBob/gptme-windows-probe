@@ -20,8 +20,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $v = $env:TAG.TrimStart('v')
-          gh release download $env:TAG --repo gptme/gptme -p "gptme_${v}_x64-setup.exe"
+          # Tauri names dev builds with semver ("0.39.1-dev.20261204"), not the
+          # PEP 440 tag ("0.39.1.dev20261204"), so match on the suffix.
+          gh release download $env:TAG --repo gptme/gptme -p "gptme_*_x64-setup.exe"
           Get-ChildItem *.exe | Select-Object Name, Length
           New-Item -ItemType Directory out | Out-Null
       - name: 1. Authenticode signature of setup.exe
